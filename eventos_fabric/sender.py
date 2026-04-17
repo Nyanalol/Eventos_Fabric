@@ -81,3 +81,57 @@ def send_demo(count: int = 10) -> None:
         print(f"Demo completada. Iteraciones enviadas: {sent}")
     finally:
         producer.close()
+
+
+def send_continuous(duration_minutes: int = 60, interval_seconds: int = 120, events_per_batch: int = 10) -> None:
+    """Envía eventos sintéticos de forma continua durante un tiempo determinado.
+
+    Args:
+        duration_minutes:  Tiempo total de ejecución en minutos (default: 60).
+        interval_seconds:  Segundos entre cada envío (default: 120).
+        events_per_batch:  Número de eventos por envío, repartidos entre controladores (default: 10).
+    """
+    import math
+
+    producer = EventHubProducerClient.from_connection_string(
+        conn_str=CONNECTION_STR,
+        eventhub_name=EVENTHUB_NAME,
+    )
+
+    end_time = time.time() + duration_minutes * 60
+    total_batches = math.ceil((duration_minutes * 60) / interval_seconds)
+
+    print(
+        f"Modo CONTINUO | Duración: {duration_minutes} min | "
+        f"Intervalo: {interval_seconds} s | Eventos/envío: {events_per_batch} | "
+        f"Controladores: {DEMO_CONTROLLERS}"
+    )
+    print(f"Envíos estimados: ~{total_batches}")
+
+    batch_num = 0
+    try:
+        while time.time() < end_time:
+            batch_num += 1
+            remaining = max(0, int(end_time - time.time()))
+            print(f"\n[Envío {batch_num}] Tiempo restante: {remaining // 60}m {remaining % 60}s")
+
+            controllers = (DEMO_CONTROLLERS * math.ceil(events_per_batch / len(DEMO_CONTROLLERS)))[:events_per_batch]
+            events = generate_events(controllers)
+            for event_data in events:
+                payload = json.dumps([event_data], ensure_ascii=False).encode("utf-8")
+                event = EventData(payload)
+                event.content_type = "application/json"
+                producer.send_batch([event])
+
+            print(f"  {len(events)} eventos enviados")
+
+            # Esperar hasta el siguiente ciclo o hasta que expire el tiempo
+            next_send = time.time() + interval_seconds
+            while time.time() < next_send and time.time() < end_time:
+                time.sleep(1)
+
+        print(f"\nModo continuo finalizado. Total de envíos: {batch_num}")
+    except KeyboardInterrupt:
+        print(f"\nInterrumpido por el usuario. Envíos realizados: {batch_num}")
+    finally:
+        producer.close()
