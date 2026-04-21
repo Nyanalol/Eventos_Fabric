@@ -1,76 +1,61 @@
-import json
-import time
+﻿"""
+Envío de eventos sintéticos al Eventstream de Microsoft Fabric.
 
-import pandas as pd
+Este módulo expone dos modos de uso:
+    - send_demo:       envía un número fijo de iteraciones y termina.
+    - send_continuous: envía eventos de forma periódica durante un tiempo dado.
+
+En ambos casos, en cada envío se genera un mensaje JSON por cada controlador
+(inversor/planta) configurado en `DEMO_CONTROLLERS`.
+"""
+
+import json
+import math
+import time
+from datetime import datetime
+
 from azure.eventhub import EventData, EventHubProducerClient
 
-from .config import BASE_PATH, CONNECTION_STR, DELAY_SECONDS, DEMO_CONTROLLERS, EVENTHUB_NAME, SOURCES
+from .config import CONNECTION_STR, DELAY_SECONDS, DEMO_CONTROLLERS, EVENTHUB_NAME
 from .generator import generate_events
-from .serializer import to_json_value
 
 
-def send_table(table_name: str) -> None:
-    """Lee un archivo Excel y envía cada fila como un evento JSON al Eventstream de Fabric."""
-    excel_path = BASE_PATH / SOURCES[table_name]
-
-    if not excel_path.exists():
-        raise FileNotFoundError(f"No existe el archivo: {excel_path}")
-
-    df = pd.read_excel(excel_path)
-    if df.empty:
-        raise ValueError(f"El archivo no tiene filas: {excel_path}")
-
-    producer = EventHubProducerClient.from_connection_string(
+def _build_producer() -> EventHubProducerClient:
+    """Crea el cliente productor de Event Hubs a partir de la configuración."""
+    return EventHubProducerClient.from_connection_string(
         conn_str=CONNECTION_STR,
         eventhub_name=EVENTHUB_NAME,
     )
 
-    print(f"Leyendo archivo: {excel_path}")
-    print(f"TableName={table_name} | Filas a enviar: {len(df)}")
-    print(f"Campos: {', '.join(df.columns.astype(str).tolist())}")
 
-    sent = 0
-    try:
-        for _, row in df.iterrows():
-            row_data = {k: to_json_value(v) for k, v in row.to_dict().items()}
-            payload = {"TableName": table_name, **row_data}
+def _send_event(producer: EventHubProducerClient, event_data: dict) -> None:
+    """Serializa un evento a JSON y lo envía como un único mensaje.
 
-            event = EventData(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-            event.content_type = "application/json"
-
-            producer.send_batch([event])
-            sent += 1
-            print(f"Enviado {sent}/{len(df)} de {table_name}")
-            time.sleep(DELAY_SECONDS)
-
-        print(f"Proceso completado. Eventos enviados: {sent}")
-    finally:
-        producer.close()
+    El payload se envuelve en un array de un único elemento para mantener el
+    mismo formato que utiliza el cliente en producción.
+    """
+    payload = json.dumps([event_data], ensure_ascii=False).encode("utf-8")
+    event = EventData(payload)
+    event.content_type = "application/json"
+    producer.send_batch([event])
 
 
 def send_demo(count: int = 10) -> None:
-    """Genera y envía eventos sintéticos en formato Solarig para demo.
+    """Envía `count` iteraciones de eventos sintéticos y termina.
 
-    Cada iteración envía un mensaje por controlador (inversor/planta),
-    donde cada mensaje es un array con las lecturas de todos sus sensores.
+    En cada iteración se envía un mensaje por cada controlador definido en
+    `DEMO_CONTROLLERS`. Pensado para pruebas puntuales o demos cortas.
     """
-    producer = EventHubProducerClient.from_connection_string(
-        conn_str=CONNECTION_STR,
-        eventhub_name=EVENTHUB_NAME,
-    )
+    producer = _build_producer()
 
     print(f"Modo DEMO | Controladores: {DEMO_CONTROLLERS} | Iteraciones: {count}")
 
     sent = 0
     try:
-        for i in range(count):
+        for _ in range(count):
             events = generate_events(DEMO_CONTROLLERS)
             for event_data in events:
-                # El formato es un array con un elemento, igual que el ejemplo del cliente
-                payload = json.dumps([event_data], ensure_ascii=False).encode("utf-8")
-                event = EventData(payload)
-                event.content_type = "application/json"
-                producer.send_batch([event])
+                _send_event(producer, event_data)
             sent += 1
             print(
                 f"Iteración {sent}/{count} | "
@@ -83,20 +68,20 @@ def send_demo(count: int = 10) -> None:
         producer.close()
 
 
-def send_continuous(duration_minutes: int = 60, interval_seconds: int = 120, events_per_batch: int = 10) -> None:
+def send_continuous(
+    duration_minutes: int = 60,
+    interval_seconds: int = 120,
+    events_per_batch: int = 10,
+) -> None:
     """Envía eventos sintéticos de forma continua durante un tiempo determinado.
 
     Args:
-        duration_minutes:  Tiempo total de ejecución en minutos (default: 60).
-        interval_seconds:  Segundos entre cada envío (default: 120).
-        events_per_batch:  Número de eventos por envío, repartidos entre controladores (default: 10).
+        duration_minutes: Tiempo total de ejecución en minutos.
+        interval_seconds: Segundos entre cada envío.
+        events_per_batch: Número de eventos por envío. Se reparten de forma
+                          cíclica entre los controladores configurados.
     """
-    import math
-
-    producer = EventHubProducerClient.from_connection_string(
-        conn_str=CONNECTION_STR,
-        eventhub_name=EVENTHUB_NAME,
-    )
+    producer = _build_producer()
 
     end_time = time.time() + duration_minutes * 60
     total_batches = math.ceil((duration_minutes * 60) / interval_seconds)
@@ -113,19 +98,25 @@ def send_continuous(duration_minutes: int = 60, interval_seconds: int = 120, eve
         while time.time() < end_time:
             batch_num += 1
             remaining = max(0, int(end_time - time.time()))
-            print(f"\n[Envío {batch_num}] Tiempo restante: {remaining // 60}m {remaining % 60}s")
+            ts = datetime.now().strftime("%H:%M:%S")
+            print(
+                f"\n[Envío {batch_num}] {ts} | "
+                f"Tiempo restante: {remaining // 60}m {remaining % 60}s"
+            )
 
-            controllers = (DEMO_CONTROLLERS * math.ceil(events_per_batch / len(DEMO_CONTROLLERS)))[:events_per_batch]
+            # Reparte cíclicamente los controladores hasta completar el batch.
+            controllers = (
+                DEMO_CONTROLLERS
+                * math.ceil(events_per_batch / len(DEMO_CONTROLLERS))
+            )[:events_per_batch]
+
             events = generate_events(controllers)
             for event_data in events:
-                payload = json.dumps([event_data], ensure_ascii=False).encode("utf-8")
-                event = EventData(payload)
-                event.content_type = "application/json"
-                producer.send_batch([event])
+                _send_event(producer, event_data)
 
             print(f"  {len(events)} eventos enviados")
 
-            # Esperar hasta el siguiente ciclo o hasta que expire el tiempo
+            # Espera hasta el siguiente ciclo o hasta que expire el tiempo total.
             next_send = time.time() + interval_seconds
             while time.time() < next_send and time.time() < end_time:
                 time.sleep(1)

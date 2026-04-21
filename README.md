@@ -1,6 +1,11 @@
 # Eventos_Fabric
 
-Envío de eventos JSON a Microsoft Fabric vía Eventstream (protocolo Azure Event Hubs) desde archivos Excel.
+Envío de eventos JSON sintéticos a **Microsoft Fabric** vía **Eventstream**
+(usando el protocolo de Azure Event Hubs como _custom endpoint_).
+
+Los eventos simulan lecturas de sensores de plantas solares fotovoltaicas
+: cada controlador (inversor/planta) genera un mensaje con
+las lecturas de sus sensores (potencia AC/DC, irradiancia, temperaturas, etc.).
 
 ## Estructura del proyecto
 
@@ -9,10 +14,9 @@ Eventos_Fabric/
 ├── eventos_fabric/
 │   ├── __init__.py
 │   ├── config.py        # Configuración cargada desde variables de entorno
-│   ├── serializer.py    # Conversión de tipos Excel → JSON
+│   ├── generator.py     # Generación de eventos sintéticos
 │   └── sender.py        # Lógica de envío al Eventstream
-├── send_events.py        # Punto de entrada CLI
-├── .env.example          # Plantilla de variables de entorno
+├── send_events.py       # Punto de entrada CLI
 ├── requirements.txt
 └── README.md
 ```
@@ -28,31 +32,64 @@ pip install -r requirements.txt
 
 ## Configuración
 
-Copia `.env.example` a `.env` y rellena los valores con los datos de tu Eventstream de Fabric (Custom endpoint):
+Crea un archivo `.env` en la raíz del proyecto con los datos de tu Eventstream
+de Fabric (_Custom endpoint_):
 
 ```env
 EVENTHUB_CONNECTION_STR=Endpoint=sb://<namespace>.servicebus.windows.net/;...;EntityPath=<entity>
 EVENTHUB_NAME=<entity_name>
-DATA_PATH=C:\ruta\a\tus\excels
+
+# Opcionales
 DELAY_SECONDS=0.1
+DEMO_CONTROLLERS=1981000001,1981000002,1981000003
 ```
 
-> **Importante:** `.env` está excluido del repositorio. Nunca subas tus credenciales.
+> **Importante:** `.env` no debe subirse al repositorio: contiene credenciales.
 
 ## Uso
 
+### Modo demo (envío puntual)
+
+Envía un número fijo de iteraciones y termina:
+
 ```bash
-python send_events.py --table FACTURA
-python send_events.py --table VENTA
-python send_events.py --table ABONO
+python send_events.py --demo
+python send_events.py --demo --count 20
 ```
 
-## Tablas soportadas
+### Modo continuo
 
-| Tabla    | Archivo Excel     |
-|----------|-------------------|
-| FACTURA  | factura.xlsx      |
-| VENTA    | venta.xlsx        |
-| ABONO    | abono.xlsx        |
+Envía eventos de forma periódica durante un tiempo determinado:
 
-Los archivos Excel deben estar en la carpeta definida por `DATA_PATH`.
+```bash
+python send_events.py --continuous
+python send_events.py --continuous --duration 60 --interval 120 --events 10
+```
+
+Parámetros:
+
+| Parámetro     | Descripción                                   | Default |
+|---------------|-----------------------------------------------|---------|
+| `--duration`  | Duración total en minutos                     | 60      |
+| `--interval`  | Segundos entre cada envío                     | 120     |
+| `--events`    | Eventos por envío (repartidos entre plantas)  | 10      |
+
+## Formato del evento
+
+Cada mensaje se envía como un array JSON de un único elemento con la siguiente
+estructura:
+
+```json
+[
+  {
+    "ControllerID": 1981000001,
+    "sControllerID": "1981000001",
+    "Quality": 0,
+    "TimeStamp": "2026-04-21T10:15:30Z",
+    "Tags": [
+      { "NodeID": 1800, "sNodeID": "1800", "value": 3421.55, "Datatype": 8 },
+      { "NodeID": 1801, "sNodeID": "1801", "value": 3580.10, "Datatype": 8 }
+    ]
+  }
+]
+```

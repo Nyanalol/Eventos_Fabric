@@ -1,5 +1,5 @@
 """
-Generador de eventos sintéticos en formato Solarig para demo.
+Generador de eventos sintéticos para demo.
 
 Simula lecturas de sensores de plantas solares fotovoltaicas:
   - Cada "controlador" representa un inversor/planta
@@ -8,7 +8,7 @@ Simula lecturas de sensores de plantas solares fotovoltaicas:
 """
 
 import random
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 # (NodeID, valor_min, valor_max, Datatype OPC-UA)
@@ -47,7 +47,7 @@ def generate_event(controller_id: int) -> dict[str, Any]:
         "ControllerID": controller_id,
         "sControllerID": str(controller_id),
         "Quality": 0,
-        "TimeStamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "TimeStamp": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
         "Tags": tags,
     }
 
